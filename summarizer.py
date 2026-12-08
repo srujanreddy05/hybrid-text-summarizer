@@ -9,7 +9,7 @@ nltk.download("punkt_tab", quiet=True)
 
 GEMINI_API_URL = (
     "https://generativelanguage.googleapis.com/v1beta/models/"
-    "gemini-2.5-flash:generateContent"
+    "gemini-3.5-flash-lite:generateContent"
 )
 
 

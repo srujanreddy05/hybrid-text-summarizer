@@ -1,13 +1,20 @@
-import time
+﻿import time
 import fitz
 import requests
 from bs4 import BeautifulSoup
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from summarizer import extractive_summarize, abstractive_summarize
 
-app = FastAPI(title="Hybrid AI Text Summarizer API")
+app = FastAPI(title="Hybrid AI Text Summarizer")
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    return JSONResponse(status_code=500, content={"detail": str(exc)})
 
 
 class TextRequest(BaseModel):
@@ -24,27 +31,23 @@ class UrlRequest(BaseModel):
     max_length: int = 130
 
 
-def scrape_article(url: str) -> tuple[str, str]:
+def extract_article_from_url(url: str) -> tuple[str, str]:
     clean_url = url.strip()
+    if not clean_url:
+        raise HTTPException(status_code=400, detail="URL cannot be empty.")
     if not clean_url.startswith(("http://", "https://")):
         clean_url = "https://" + clean_url
 
     headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        )
+        "User-Agent": "HybridTextSummarizer/1.0 (https://github.com/srujanreddy05/hybrid-text-summarizer)"
     }
     try:
-        response = requests.get(clean_url, headers=headers, timeout=10)
-        response.raise_for_status()
+        resp = requests.get(clean_url, headers=headers, timeout=15)
+        resp.raise_for_status()
     except requests.RequestException as exc:
         raise HTTPException(status_code=400, detail=f"Failed to fetch URL: {exc}")
 
-    soup = BeautifulSoup(response.text, "html.parser")
-    for tag in soup(["script", "style", "nav", "footer", "header", "aside"]):
-        tag.decompose()
-
+    soup = BeautifulSoup(resp.text, "html.parser")
     title = soup.title.get_text(strip=True) if soup.title else clean_url
     paragraphs = [
         p.get_text(" ", strip=True)
@@ -78,40 +81,38 @@ def summarize_text(req: TextRequest):
         summary = abstractive_summarize(req.text, max_length=req.max_length)
     else:
         raise HTTPException(status_code=400, detail="Mode must be 'extractive' or 'abstractive'.")
-
     latency = round(time.perf_counter() - start, 3)
+
     return {
         "mode": req.mode,
         "latency_seconds": latency,
         "original_words": len(req.text.split()),
         "summary_words": len(summary.split()),
-        "summary": summary
+        "summary": summary,
     }
 
 
 @app.post("/summarize/url")
 def summarize_url(req: UrlRequest):
-    if not req.url.strip():
-        raise HTTPException(status_code=400, detail="URL cannot be empty.")
+    title, article_text = extract_article_from_url(req.url)
 
-    title, article_text = scrape_article(req.url)
     start = time.perf_counter()
-
     if req.mode == "extractive":
         summary = extractive_summarize(article_text, sentence_count=req.sentences)
     elif req.mode == "abstractive":
         summary = abstractive_summarize(article_text, max_length=req.max_length)
     else:
         raise HTTPException(status_code=400, detail="Mode must be 'extractive' or 'abstractive'.")
-
     latency = round(time.perf_counter() - start, 3)
+
     return {
         "title": title,
+        "url": req.url,
         "mode": req.mode,
         "latency_seconds": latency,
         "original_words": len(article_text.split()),
         "summary_words": len(summary.split()),
-        "summary": summary
+        "summary": summary,
     }
 
 
@@ -119,7 +120,8 @@ def summarize_url(req: UrlRequest):
 async def summarize_pdf(
     file: UploadFile = File(...),
     mode: str = Form("abstractive"),
-    max_length: int = Form(130)
+    sentences: int = Form(3),
+    max_length: int = Form(130),
 ):
     if not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported.")
@@ -133,7 +135,7 @@ async def summarize_pdf(
 
     start = time.perf_counter()
     summary = (
-        extractive_summarize(full_text)
+        extractive_summarize(full_text, sentence_count=sentences)
         if mode == "extractive"
         else abstractive_summarize(full_text, max_length=max_length)
     )
@@ -146,5 +148,5 @@ async def summarize_pdf(
         "latency_seconds": latency,
         "original_words": len(full_text.split()),
         "summary_words": len(summary.split()),
-        "summary": summary
+        "summary": summary,
     }

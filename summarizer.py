@@ -19,8 +19,8 @@ def extractive_summarize(text: str, sentence_count: int = 3) -> str:
     return result if result.strip() else text[:500]
 
 
-def _chunk_text(text: str, max_words: int = 550) -> list[str]:
-    words = text.split()
+def _chunk_text(text: str, max_words: int = 550, max_chunks: int = 4) -> list[str]:
+    words = text.split()[: max_words * max_chunks]
     return [" ".join(words[i : i + max_words]) for i in range(0, len(words), max_words)]
 
 
@@ -30,7 +30,7 @@ def abstractive_summarize(text: str, max_length: int = 130, min_length: int = 30
         raise RuntimeError("HF_TOKEN environment variable is not set on the server.")
 
     headers = {"Authorization": f"Bearer {hf_token}"}
-    chunks = _chunk_text(text, max_words=550)
+    chunks = _chunk_text(text, max_words=550, max_chunks=4)
     summaries = []
 
     for chunk in chunks:
@@ -49,7 +49,7 @@ def abstractive_summarize(text: str, max_length: int = 130, min_length: int = 30
         for attempt in range(2):
             resp = requests.post(HF_API_URL, headers=headers, json=payload, timeout=45)
             if resp.status_code == 503 and attempt == 0:
-                time.sleep(12)
+                time.sleep(10)
                 continue
             if not resp.ok:
                 raise RuntimeError(f"Hugging Face API error ({resp.status_code}): {resp.text[:200]}")

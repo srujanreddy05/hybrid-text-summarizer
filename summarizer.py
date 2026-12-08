@@ -1,5 +1,4 @@
 ﻿import os
-import time
 import nltk
 import requests
 from sumy.parsers.plaintext import PlaintextParser
@@ -8,7 +7,10 @@ from sumy.summarizers.text_rank import TextRankSummarizer
 
 nltk.download("punkt_tab", quiet=True)
 
-HF_API_URL = "https://router.huggingface.co/hf-inference/models/facebook/bart-large-cnn"
+GEMINI_API_URL = (
+    "https://generativelanguage.googleapis.com/v1beta/models/"
+    "gemini-2.5-flash:generateContent"
+)
 
 
 def extractive_summarize(text: str, sentence_count: int = 3) -> str:
@@ -19,43 +21,40 @@ def extractive_summarize(text: str, sentence_count: int = 3) -> str:
     return result if result.strip() else text[:500]
 
 
-def _chunk_text(text: str, max_words: int = 550, max_chunks: int = 4) -> list[str]:
-    words = text.split()[: max_words * max_chunks]
-    return [" ".join(words[i : i + max_words]) for i in range(0, len(words), max_words)]
-
-
 def abstractive_summarize(text: str, max_length: int = 130, min_length: int = 30) -> str:
-    hf_token = os.environ.get("HF_TOKEN", "").strip()
-    if not hf_token:
-        raise RuntimeError("HF_TOKEN environment variable is not set on the server.")
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY environment variable is not set on the server.")
 
-    headers = {"Authorization": f"Bearer {hf_token}"}
-    chunks = _chunk_text(text, max_words=550, max_chunks=4)
-    summaries = []
+    trimmed_text = " ".join(text.split()[:4000])
+    prompt = (
+        f"Write a clear, factual abstractive summary of the following text in approximately "
+        f"{max_length} words. Return only the summary paragraph without headings or bullet points:\n\n"
+        f"{trimmed_text}"
+    )
 
-    for chunk in chunks:
-        if len(chunk.split()) < 25:
-            summaries.append(chunk)
-            continue
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0.3,
+            "maxOutputTokens": 2048,
+        },
+    }
 
-        payload = {
-            "inputs": chunk,
-            "parameters": {
-                "max_length": max_length,
-                "min_length": min(min_length, max(10, max_length // 2)),
-            },
-        }
+    resp = requests.post(
+        f"{GEMINI_API_URL}?key={api_key}",
+        headers={"Content-Type": "application/json"},
+        json=payload,
+        timeout=30,
+    )
+    if not resp.ok:
+        raise RuntimeError(f"Gemini API error ({resp.status_code}): {resp.text[:200]}")
 
-        for attempt in range(2):
-            resp = requests.post(HF_API_URL, headers=headers, json=payload, timeout=45)
-            if resp.status_code == 503 and attempt == 0:
-                time.sleep(10)
-                continue
-            if not resp.ok:
-                raise RuntimeError(f"Hugging Face API error ({resp.status_code}): {resp.text[:200]}")
-            data = resp.json()
-            if isinstance(data, list) and data and "summary_text" in data[0]:
-                summaries.append(data[0]["summary_text"].strip())
-            break
+    data = resp.json()
+    candidates = data.get("candidates", [])
+    if candidates:
+        parts = candidates[0].get("content", {}).get("parts", [])
+        if parts and "text" in parts[0]:
+            return parts[0]["text"].strip()
 
-    return " ".join(summaries)
+    raise RuntimeError("No summary returned from Gemini API.")

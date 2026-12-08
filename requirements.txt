@@ -1,11 +1,9 @@
-fastapi
+﻿fastapi
 uvicorn
 python-multipart
 pymupdf
 sumy
 nltk
-transformers
-torch
 rouge-score
 requests
 beautifulsoup4

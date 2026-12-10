@@ -54,7 +54,7 @@ async def _call_gemini(client: httpx.AsyncClient, api_key: str, prompt: str, sem
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
             "temperature": 0.3,
-            "maxOutputTokens": 2048,
+            "maxOutputTokens": 8192,
         },
     }
     async with semaphore:
@@ -70,8 +70,9 @@ async def _call_gemini(client: httpx.AsyncClient, api_key: str, prompt: str, sem
     candidates = data.get("candidates", [])
     if candidates:
         parts = candidates[0].get("content", {}).get("parts", [])
-        if parts and "text" in parts[0]:
-            return parts[0]["text"].strip()
+        text_parts = [pt["text"] for pt in parts if "text" in pt and not pt.get("thought")]
+        if text_parts:
+            return "".join(text_parts).strip()
     raise RuntimeError("No response returned from Gemini API.")
 
 

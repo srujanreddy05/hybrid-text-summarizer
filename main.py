@@ -1,5 +1,7 @@
 ﻿import asyncio
+from collections import OrderedDict
 import time
+import uuid
 import fitz
 import requests
 from bs4 import BeautifulSoup
@@ -7,10 +9,22 @@ from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from summarizer import extractive_summarize, abstractive_summarize
+from summarizer import extractive_summarize, abstractive_summarize, build_rag_index, answer_question
 
-app = FastAPI(title="Hybrid AI Text Summarizer")
+app = FastAPI(title="Hybrid AI Text Summarizer & Document RAG")
 app.mount("/static", StaticFiles(directory="static"), name="static")
+
+RAG_STORE: OrderedDict[str, dict] = OrderedDict()
+MAX_RAG_SESSIONS = 10
+
+
+async def _store_rag_document(text: str) -> str:
+    doc_id = uuid.uuid4().hex[:12]
+    rag_index = await build_rag_index(text)
+    RAG_STORE[doc_id] = rag_index
+    while len(RAG_STORE) > MAX_RAG_SESSIONS:
+        RAG_STORE.popitem(last=False)
+    return doc_id
 
 
 @app.exception_handler(Exception)
@@ -30,6 +44,11 @@ class UrlRequest(BaseModel):
     mode: str = "abstractive"
     sentences: int = 3
     max_length: int = 130
+
+
+class AskRequest(BaseModel):
+    doc_id: str
+    question: str
 
 
 def extract_article_from_url(url: str) -> tuple[str, str]:
@@ -76,6 +95,8 @@ async def summarize_text(req: TextRequest):
         raise HTTPException(status_code=400, detail="Input text cannot be empty.")
 
     start = time.perf_counter()
+    rag_task = asyncio.create_task(_store_rag_document(req.text))
+
     if req.mode == "extractive":
         summary = await asyncio.to_thread(extractive_summarize, req.text, req.sentences)
         strategy, chunks = "textrank", 1
@@ -84,9 +105,12 @@ async def summarize_text(req: TextRequest):
         summary, strategy, chunks = res["summary"], res["strategy"], res["chunks_processed"]
     else:
         raise HTTPException(status_code=400, detail="Mode must be 'extractive' or 'abstractive'.")
+
+    doc_id = await rag_task
     latency = round(time.perf_counter() - start, 3)
 
     return {
+        "doc_id": doc_id,
         "mode": req.mode,
         "strategy": strategy,
         "chunks_processed": chunks,
@@ -102,6 +126,8 @@ async def summarize_url(req: UrlRequest):
     title, article_text = await asyncio.to_thread(extract_article_from_url, req.url)
 
     start = time.perf_counter()
+    rag_task = asyncio.create_task(_store_rag_document(article_text))
+
     if req.mode == "extractive":
         summary = await asyncio.to_thread(extractive_summarize, article_text, req.sentences)
         strategy, chunks = "textrank", 1
@@ -110,9 +136,12 @@ async def summarize_url(req: UrlRequest):
         summary, strategy, chunks = res["summary"], res["strategy"], res["chunks_processed"]
     else:
         raise HTTPException(status_code=400, detail="Mode must be 'extractive' or 'abstractive'.")
+
+    doc_id = await rag_task
     latency = round(time.perf_counter() - start, 3)
 
     return {
+        "doc_id": doc_id,
         "title": title,
         "url": req.url,
         "mode": req.mode,
@@ -143,15 +172,20 @@ async def summarize_pdf(
         raise HTTPException(status_code=400, detail="Could not extract text from PDF.")
 
     start = time.perf_counter()
+    rag_task = asyncio.create_task(_store_rag_document(full_text))
+
     if mode == "extractive":
         summary = await asyncio.to_thread(extractive_summarize, full_text, sentences)
         strategy, chunks = "textrank", 1
     else:
         res = await abstractive_summarize(full_text, max_length=max_length)
         summary, strategy, chunks = res["summary"], res["strategy"], res["chunks_processed"]
+
+    doc_id = await rag_task
     latency = round(time.perf_counter() - start, 3)
 
     return {
+        "doc_id": doc_id,
         "filename": file.filename,
         "pages": len(doc),
         "mode": mode,
@@ -162,3 +196,21 @@ async def summarize_pdf(
         "summary_words": len(summary.split()),
         "summary": summary,
     }
+
+
+@app.post("/ask")
+async def ask_document(req: AskRequest):
+    if not req.question.strip():
+        raise HTTPException(status_code=400, detail="Question cannot be empty.")
+
+    rag_index = RAG_STORE.get(req.doc_id)
+    if not rag_index:
+        raise HTTPException(
+            status_code=404,
+            detail="Document session expired or not found. Please summarize the document again."
+        )
+
+    start = time.perf_counter()
+    result = await answer_question(rag_index, req.question.strip())
+    result["latency_seconds"] = round(time.perf_counter() - start, 3)
+    return result

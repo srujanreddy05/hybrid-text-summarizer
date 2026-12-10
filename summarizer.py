@@ -1,5 +1,8 @@
 ﻿import asyncio
+import math
 import os
+import re
+from collections import Counter
 import httpx
 import nltk
 from sumy.parsers.plaintext import PlaintextParser
@@ -8,9 +11,17 @@ from sumy.summarizers.text_rank import TextRankSummarizer
 
 nltk.download("punkt_tab", quiet=True)
 
-GEMINI_API_URL = (
+GEMINI_GENERATE_URL = (
     "https://generativelanguage.googleapis.com/v1beta/models/"
     "gemini-3.5-flash-lite:generateContent"
+)
+GEMINI_EMBED_URL = (
+    "https://generativelanguage.googleapis.com/v1beta/models/"
+    "gemini-embedding-001:embedContent"
+)
+GEMINI_BATCH_EMBED_URL = (
+    "https://generativelanguage.googleapis.com/v1beta/models/"
+    "gemini-embedding-001:batchEmbedContents"
 )
 
 
@@ -48,7 +59,7 @@ async def _call_gemini(client: httpx.AsyncClient, api_key: str, prompt: str, sem
     }
     async with semaphore:
         resp = await client.post(
-            f"{GEMINI_API_URL}?key={api_key}",
+            f"{GEMINI_GENERATE_URL}?key={api_key}",
             headers={"Content-Type": "application/json"},
             json=payload,
         )
@@ -61,7 +72,7 @@ async def _call_gemini(client: httpx.AsyncClient, api_key: str, prompt: str, sem
         parts = candidates[0].get("content", {}).get("parts", [])
         if parts and "text" in parts[0]:
             return parts[0]["text"].strip()
-    raise RuntimeError("No summary returned from Gemini API.")
+    raise RuntimeError("No response returned from Gemini API.")
 
 
 async def abstractive_summarize(text: str, max_length: int = 130, min_length: int = 30) -> dict:
@@ -73,7 +84,6 @@ async def abstractive_summarize(text: str, max_length: int = 130, min_length: in
     semaphore = asyncio.Semaphore(4)
 
     async with httpx.AsyncClient(timeout=45.0) as client:
-        # Fast single-pass path for short/medium articles
         if len(chunks) == 1:
             prompt = (
                 f"Write a clear, factual abstractive summary of the following text in approximately "
@@ -87,7 +97,6 @@ async def abstractive_summarize(text: str, max_length: int = 130, min_length: in
                 "chunks_processed": 1,
             }
 
-        # Map phase: summarize all document sections concurrently
         map_tasks = [
             _call_gemini(
                 client,
@@ -100,7 +109,6 @@ async def abstractive_summarize(text: str, max_length: int = 130, min_length: in
         ]
         section_summaries = await asyncio.gather(*map_tasks)
 
-        # Reduce phase: synthesize section summaries into one cohesive final output
         combined_notes = "\n\n".join(
             f"[Section {i + 1}]: {s}" for i, s in enumerate(section_summaries)
         )
@@ -116,3 +124,149 @@ async def abstractive_summarize(text: str, max_length: int = 130, min_length: in
             "strategy": "map-reduce",
             "chunks_processed": len(chunks),
         }
+
+
+def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
+    dot = sum(a * b for a, b in zip(vec_a, vec_b))
+    norm_a = math.sqrt(sum(a * a for a in vec_a))
+    norm_b = math.sqrt(sum(b * b for b in vec_b))
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    return dot / (norm_a * norm_b)
+
+
+def _tfidf_rank(chunks: list[str], query: str, top_k: int = 3) -> list[tuple[int, float]]:
+    tokenized_docs = [re.findall(r"[a-z0-9]{2,}", c.lower()) for c in chunks]
+    q_tokens = re.findall(r"[a-z0-9]{2,}", query.lower())
+    if not q_tokens:
+        return [(i, 0.0) for i in range(min(top_k, len(chunks)))]
+
+    num_docs = len(tokenized_docs)
+    df = Counter()
+    for tokens in tokenized_docs:
+        df.update(set(tokens))
+
+    idf = {term: math.log((num_docs + 1) / (freq + 1)) + 1.0 for term, freq in df.items()}
+    q_counts = Counter(q_tokens)
+    q_vec = {t: (c / len(q_tokens)) * idf.get(t, 1.0) for t, c in q_counts.items()}
+    q_norm = math.sqrt(sum(v * v for v in q_vec.values())) or 1.0
+
+    scored = []
+    for idx, tokens in enumerate(tokenized_docs):
+        if not tokens:
+            scored.append((idx, 0.0))
+            continue
+        d_counts = Counter(tokens)
+        d_vec = {t: (c / len(tokens)) * idf.get(t, 1.0) for t, c in d_counts.items()}
+        d_norm = math.sqrt(sum(v * v for v in d_vec.values())) or 1.0
+        dot = sum(q_vec[t] * d_vec.get(t, 0.0) for t in q_vec)
+        scored.append((idx, dot / (q_norm * d_norm)))
+
+    scored.sort(key=lambda item: item[1], reverse=True)
+    return scored[:top_k]
+
+
+async def build_rag_index(text: str) -> dict:
+    passages = _split_chunks(text, chunk_words=240, overlap=40, max_chunks=40)
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+
+    if api_key and passages:
+        try:
+            requests_payload = [
+                {
+                    "model": "models/gemini-embedding-001",
+                    "content": {"parts": [{"text": p}]},
+                }
+                for p in passages
+            ]
+            async with httpx.AsyncClient(timeout=25.0) as client:
+                resp = await client.post(
+                    f"{GEMINI_BATCH_EMBED_URL}?key={api_key}",
+                    headers={"Content-Type": "application/json"},
+                    json={"requests": requests_payload},
+                )
+            if resp.status_code == 200:
+                embeddings = [e.get("values", []) for e in resp.json().get("embeddings", [])]
+                if len(embeddings) == len(passages) and embeddings[0]:
+                    return {
+                        "method": "gemini-embedding-001",
+                        "passages": passages,
+                        "vectors": embeddings,
+                    }
+        except Exception:
+            pass
+
+    return {
+        "method": "tfidf-cosine",
+        "passages": passages,
+        "vectors": None,
+    }
+
+
+async def answer_question(rag_index: dict, question: str) -> dict:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY environment variable is not set on the server.")
+
+    passages = rag_index["passages"]
+    method = rag_index["method"]
+    top_ranked: list[tuple[int, float]] = []
+
+    if method == "gemini-embedding-001" and rag_index.get("vectors"):
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                resp = await client.post(
+                    f"{GEMINI_EMBED_URL}?key={api_key}",
+                    headers={"Content-Type": "application/json"},
+                    json={
+                        "model": "models/gemini-embedding-001",
+                        "content": {"parts": [{"text": question}]},
+                    },
+                )
+            if resp.status_code == 200:
+                q_vec = resp.json().get("embedding", {}).get("values", [])
+                if q_vec:
+                    scored = [
+                        (idx, _cosine_similarity(q_vec, doc_vec))
+                        for idx, doc_vec in enumerate(rag_index["vectors"])
+                    ]
+                    scored.sort(key=lambda item: item[1], reverse=True)
+                    top_ranked = scored[:3]
+        except Exception:
+            top_ranked = []
+
+    if not top_ranked:
+        method = "tfidf-cosine"
+        top_ranked = _tfidf_rank(passages, question, top_k=3)
+
+    context_blocks = []
+    sources = []
+    for rank, (idx, score) in enumerate(top_ranked, start=1):
+        passage = passages[idx]
+        context_blocks.append(f"[Excerpt {rank}]: {passage}")
+        sources.append(
+            {
+                "excerpt": rank,
+                "similarity": round(score, 3),
+                "preview": passage[:240] + ("..." if len(passage) > 240 else ""),
+            }
+        )
+
+    qa_prompt = (
+        "You are a precise document question-answering assistant. Answer the user's question "
+        "using ONLY the provided document excerpts below. If the excerpts do not contain the answer, "
+        "state that clearly without guessing. Cite excerpt numbers like [Excerpt 1] when supporting facts.\n\n"
+        f"Document Excerpts:\n{chr(10).join(context_blocks)}\n\n"
+        f"Question: {question}\n\nAnswer:"
+    )
+
+    semaphore = asyncio.Semaphore(1)
+    async with httpx.AsyncClient(timeout=35.0) as client:
+        answer = await _call_gemini(client, api_key, qa_prompt, semaphore)
+
+    return {
+        "answer": answer,
+        "retrieval_method": method,
+        "passages_indexed": len(passages),
+        "sources": sources,
+    }

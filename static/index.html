@@ -3,82 +3,198 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hybrid AI Text Summarizer</title>
+  <title>Hybrid AI Text Summarizer & Document RAG</title>
   <style>
-    :root {
-      --bg: #0f172a;
-      --card: #1e293b;
-      --border: #334155;
-      --text: #f8fafc;
-      --muted: #94a3b8;
-      --accent: #6366f1;
-      --accent-hover: #4f46e5;
-    }
-    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      margin: 0; background: var(--bg); color: var(--text);
-      display: flex; justify-content: center; padding: 2rem 1rem;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0b1120;
+      color: #e2e8f0;
+      min-height: 100vh;
+      padding: 40px 20px;
+      display: flex;
+      justify-content: center;
     }
     .container { width: 100%; max-width: 820px; }
-    h1 { margin: 0 0 0.4rem; font-size: 1.75rem; }
-    .subtitle { color: var(--muted); margin-bottom: 1.5rem; font-size: 0.95rem; }
+    h1 { font-size: 2rem; font-weight: 700; color: #f8fafc; margin-bottom: 8px; }
+    .subtitle { color: #94a3b8; font-size: 0.98rem; margin-bottom: 24px; }
     .card {
-      background: var(--card); border: 1px solid var(--border);
-      border-radius: 12px; padding: 1.5rem; margin-bottom: 1.25rem;
+      background: #131c31;
+      border: 1px solid #24324d;
+      border-radius: 14px;
+      padding: 24px;
+      margin-bottom: 20px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
     }
-    .tabs { display: flex; gap: 0.5rem; margin-bottom: 1rem; }
+    .tabs { display: flex; gap: 10px; margin-bottom: 18px; }
     .tab {
-      background: transparent; border: 1px solid var(--border); color: var(--muted);
-      padding: 0.5rem 1rem; border-radius: 8px; cursor: pointer; font-weight: 600;
+      background: #1a253c;
+      color: #cbd5e1;
+      border: 1px solid #2c3c5c;
+      padding: 9px 18px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-weight: 500;
+      font-size: 0.92rem;
     }
-    .tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
-    .panel { display: none; }
-    .panel.active { display: block; }
-    textarea, input[type="text"], input[type="file"], select {
-      width: 100%; background: var(--bg); color: var(--text);
-      border: 1px solid var(--border); border-radius: 8px; padding: 0.75rem;
+    .tab.active {
+      background: #6366f1;
+      border-color: #6366f1;
+      color: #ffffff;
+    }
+    textarea, input[type="text"], select {
+      width: 100%;
+      background: #0d1526;
+      border: 1px solid #2c3c5c;
+      border-radius: 10px;
+      color: #f1f5f9;
+      padding: 13px 15px;
       font-size: 0.95rem;
+      outline: none;
     }
-    textarea { min-height: 170px; resize: vertical; }
+    textarea { min-height: 155px; resize: vertical; line-height: 1.5; }
+    textarea:focus, input[type="text"]:focus, select:focus { border-color: #6366f1; }
+    .file-drop {
+      border: 1.5px dashed #33466b;
+      border-radius: 10px;
+      padding: 28px;
+      text-align: center;
+      background: #0d1526;
+      cursor: pointer;
+      color: #94a3b8;
+    }
     .controls {
-      display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 1rem;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      margin-top: 18px;
     }
-    label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 0.35rem; }
-    button.primary {
-      width: 100%; margin-top: 1.25rem; padding: 0.85rem;
-      background: var(--accent); color: #fff; border: none; border-radius: 8px;
-      font-size: 1rem; font-weight: 600; cursor: pointer;
+    label { display: block; font-size: 0.85rem; color: #94a3b8; margin-bottom: 7px; }
+    .btn-primary {
+      width: 100%;
+      margin-top: 20px;
+      background: #6366f1;
+      color: #ffffff;
+      border: none;
+      border-radius: 10px;
+      padding: 13px;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
     }
-    button.primary:hover { background: var(--accent-hover); }
-    button.primary:disabled { opacity: 0.6; cursor: not-allowed; }
-    .stats {
-      display: flex; flex-wrap: wrap; gap: 0.6rem; margin-bottom: 1rem;
+    .btn-primary:hover { background: #4f46e5; }
+    .btn-primary:disabled { opacity: 0.6; cursor: not-allowed; }
+    .error-box {
+      background: rgba(185, 28, 28, 0.2);
+      border: 1px solid #b91c1c;
+      color: #fca5a5;
+      padding: 14px 16px;
+      border-radius: 10px;
+      margin-bottom: 18px;
+      display: none;
+      font-size: 0.92rem;
     }
+    .source-title {
+      color: #818cf8;
+      font-weight: 600;
+      font-size: 1.05rem;
+      margin-bottom: 12px;
+    }
+    .stats-row { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
     .badge {
-      background: var(--bg); border: 1px solid var(--border);
-      padding: 0.35rem 0.7rem; border-radius: 6px; font-size: 0.8rem; color: var(--muted);
+      background: #1a253c;
+      border: 1px solid #2c3c5c;
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 0.84rem;
+      color: #cbd5e1;
     }
-    .badge strong { color: var(--text); }
+    .badge strong { color: #f8fafc; }
     .summary-box {
-      background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
-      padding: 1rem; line-height: 1.6; white-space: pre-wrap;
+      background: #0d1526;
+      border: 1px solid #24324d;
+      border-radius: 10px;
+      padding: 18px;
+      line-height: 1.68;
+      color: #f1f5f9;
+      font-size: 0.98rem;
+      white-space: pre-wrap;
     }
-    .error {
-      background: #450a0a; border: 1px solid #dc2626; color: #fecaca;
-      padding: 0.85rem; border-radius: 8px; margin-bottom: 1rem; display: none;
+    .btn-secondary {
+      margin-top: 14px;
+      background: #1a253c;
+      color: #e2e8f0;
+      border: 1px solid #2c3c5c;
+      padding: 8px 16px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 0.88rem;
     }
-    .copy-btn {
-      margin-top: 0.75rem; background: transparent; border: 1px solid var(--border);
-      color: var(--text); padding: 0.45rem 0.9rem; border-radius: 6px; cursor: pointer;
+    .btn-secondary:hover { background: #24324d; }
+    .rag-divider {
+      border-top: 1px solid #24324d;
+      margin-top: 24px;
+      padding-top: 20px;
     }
+    .rag-header {
+      font-size: 1.05rem;
+      font-weight: 600;
+      color: #f8fafc;
+      margin-bottom: 6px;
+    }
+    .rag-sub { color: #94a3b8; font-size: 0.86rem; margin-bottom: 12px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .chip {
+      background: #1a253c;
+      border: 1px solid #33466b;
+      color: #cbd5e1;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      cursor: pointer;
+    }
+    .chip:hover { border-color: #6366f1; color: #ffffff; }
+    .qa-row { display: flex; gap: 10px; }
+    .qa-btn {
+      background: #6366f1;
+      color: #ffffff;
+      border: none;
+      border-radius: 10px;
+      padding: 0 20px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .qa-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .qa-result {
+      margin-top: 16px;
+      background: #0d1526;
+      border: 1px solid #2c3c5c;
+      border-radius: 10px;
+      padding: 16px;
+      display: none;
+    }
+    .qa-answer { line-height: 1.62; color: #f1f5f9; font-size: 0.95rem; margin-bottom: 10px; }
+    details { margin-top: 10px; font-size: 0.84rem; color: #94a3b8; }
+    summary { cursor: pointer; color: #818cf8; font-weight: 500; }
+    .excerpt-item {
+      margin-top: 8px;
+      padding: 10px;
+      background: #131c31;
+      border-radius: 8px;
+      border: 1px solid #24324d;
+      color: #cbd5e1;
+      line-height: 1.45;
+    }
+    @media (max-width: 600px) { .controls { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
   <div class="container">
     <h1>Hybrid AI Text Summarizer</h1>
-    <p class="subtitle">Summarize articles, URLs, and PDFs using Gemini 3.5 Flash-Lite (Abstractive) or TextRank (Extractive).</p>
+    <p class="subtitle">Async Map-Reduce summarization &amp; Vector RAG Q&amp;A across articles, URLs, and PDFs.</p>
 
-    <div id="errorBox" class="error"></div>
+    <div id="errorBox" class="error-box"></div>
 
     <div class="card">
       <div class="tabs">
@@ -87,108 +203,164 @@
         <button class="tab" onclick="switchTab('pdf', this)">Upload PDF</button>
       </div>
 
-      <div id="panel-text" class="panel active">
-        <textarea id="textInput" placeholder="Paste your article or notes here..."></textarea>
+      <div id="panel-text">
+        <textarea id="textInput" placeholder="Paste your article, research paper, or notes here..."></textarea>
       </div>
 
-      <div id="panel-url" class="panel">
+      <div id="panel-url" style="display:none;">
         <input type="text" id="urlInput" placeholder="https://en.wikipedia.org/wiki/Artificial_intelligence" />
       </div>
 
-      <div id="panel-pdf" class="panel">
-        <input type="file" id="pdfInput" accept=".pdf" />
+      <div id="panel-pdf" style="display:none;">
+        <div class="file-drop" onclick="document.getElementById('pdfInput').click()">
+          <input type="file" id="pdfInput" accept=".pdf" style="display:none;" onchange="updateFileName()" />
+          <span id="fileLabel">Click to choose a PDF document</span>
+        </div>
       </div>
 
       <div class="controls">
         <div>
           <label for="modeSelect">Summarization Engine</label>
           <select id="modeSelect">
-            <option value="abstractive">Smart - Abstractive (Gemini 3.5 Flash-Lite)</option>
+            <option value="abstractive">Smart - Abstractive (Map-Reduce + Gemini)</option>
             <option value="extractive">Fast - Extractive (TextRank)</option>
           </select>
         </div>
         <div>
           <label for="lengthSelect">Summary Length</label>
           <select id="lengthSelect">
-            <option value="short">Short (~75 words / 2 sentences)</option>
+            <option value="short">Short (~70 words / 2 sentences)</option>
             <option value="medium" selected>Medium (~130 words / 3 sentences)</option>
-            <option value="long">Detailed (~220 words / 5 sentences)</option>
+            <option value="long">Long (~250 words / 5 sentences)</option>
           </select>
         </div>
       </div>
 
-      <button id="submitBtn" class="primary" onclick="runSummarize()">Summarize</button>
+      <button id="summarizeBtn" class="btn-primary" onclick="runSummarize()">Summarize</button>
     </div>
 
     <div id="resultCard" class="card" style="display:none;">
-      <div id="articleTitle" style="font-weight:600; margin-bottom:0.75rem; color:#a5b4fc;"></div>
-      <div class="stats" id="statsRow"></div>
-      <div class="summary-box" id="summaryOutput"></div>
-      <button class="copy-btn" onclick="copySummary()">Copy Summary</button>
+      <div id="sourceTitle" class="source-title"></div>
+      <div id="statsRow" class="stats-row"></div>
+      <div id="summaryOutput" class="summary-box"></div>
+      <button id="copyBtn" class="btn-secondary" onclick="copySummary()">Copy Summary</button>
+
+      <div class="rag-divider">
+        <div class="rag-header">Ask This Document (Vector RAG)</div>
+        <div class="rag-sub">Query the full indexed source text using semantic retrieval and grounded generation.</div>
+        <div class="chips">
+          <span class="chip" onclick="quickAsk('What are the main takeaways of this document?')">Main takeaways</span>
+          <span class="chip" onclick="quickAsk('What key technologies, methods, or findings are discussed?')">Key methods &amp; findings</span>
+          <span class="chip" onclick="quickAsk('What challenges, risks, or limitations are mentioned?')">Challenges &amp; limitations</span>
+        </div>
+        <div class="qa-row">
+          <input type="text" id="questionInput" placeholder="Ask a specific question about the article or PDF..." onkeydown="if(event.key==='Enter') askQuestion()" />
+          <button id="askBtn" class="qa-btn" onclick="askQuestion()">Ask AI</button>
+        </div>
+        <div id="qaResult" class="qa-result">
+          <div id="qaMeta" class="stats-row"></div>
+          <div id="qaAnswer" class="qa-answer"></div>
+          <details>
+            <summary>View Retrieved Source Excerpts</summary>
+            <div id="qaSources"></div>
+          </details>
+        </div>
+      </div>
     </div>
   </div>
 
   <script>
     let currentTab = "text";
+    let currentDocId = null;
 
     function switchTab(tab, el) {
       currentTab = tab;
       document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
-      document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
       el.classList.add("active");
-      document.getElementById("panel-" + tab).classList.add("active");
+      document.getElementById("panel-text").style.display = tab === "text" ? "block" : "none";
+      document.getElementById("panel-url").style.display = tab === "url" ? "block" : "none";
+      document.getElementById("panel-pdf").style.display = tab === "pdf" ? "block" : "none";
+    }
+
+    function updateFileName() {
+      const file = document.getElementById("pdfInput").files[0];
+      document.getElementById("fileLabel").textContent = file ? "Selected: " + file.name : "Click to choose a PDF document";
+    }
+
+    function getLengthParams() {
+      const val = document.getElementById("lengthSelect").value;
+      if (val === "short") return { sentences: 2, max_length: 70 };
+      if (val === "long") return { sentences: 5, max_length: 250 };
+      return { sentences: 3, max_length: 130 };
     }
 
     async function runSummarize() {
-      const btn = document.getElementById("submitBtn");
+      const btn = document.getElementById("summarizeBtn");
       const errorBox = document.getElementById("errorBox");
       const resultCard = document.getElementById("resultCard");
       errorBox.style.display = "none";
+      document.getElementById("qaResult").style.display = "none";
 
       const mode = document.getElementById("modeSelect").value;
-      const lenChoice = document.getElementById("lengthSelect").value;
-      const lengthMap = {
-        short: { max_length: 75, sentences: 2 },
-        medium: { max_length: 130, sentences: 3 },
-        long: { max_length: 220, sentences: 5 }
-      }[lenChoice];
+      const { sentences, max_length } = getLengthParams();
 
       btn.disabled = true;
-      btn.textContent = "Generating summary...";
+      btn.textContent = "Processing & Indexing...";
 
       try {
-        let response;
+        let resp;
         if (currentTab === "text") {
           const text = document.getElementById("textInput").value;
-          response = await fetch("/summarize/text", {
+          resp = await fetch("/summarize/text", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ text, mode, ...lengthMap })
+            body: JSON.stringify({ text, mode, sentences, max_length })
           });
         } else if (currentTab === "url") {
           const url = document.getElementById("urlInput").value;
-          response = await fetch("/summarize/url", {
+          resp = await fetch("/summarize/url", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ url, mode, ...lengthMap })
+            body: JSON.stringify({ url, mode, sentences, max_length })
           });
         } else {
-          const fileInput = document.getElementById("pdfInput");
-          if (!fileInput.files.length) throw new Error("Please select a PDF file first.");
+          const file = document.getElementById("pdfInput").files[0];
+          if (!file) throw new Error("Please select a PDF file first.");
           const formData = new FormData();
-          formData.append("file", fileInput.files[0]);
+          formData.append("file", file);
           formData.append("mode", mode);
-          formData.append("max_length", lengthMap.max_length);
-          response = await fetch("/summarize/pdf", { method: "POST", body: formData });
+          formData.append("sentences", sentences);
+          formData.append("max_length", max_length);
+          resp = await fetch("/summarize/pdf", { method: "POST", body: formData });
         }
 
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || "Something went wrong.");
+        const rawText = await resp.text();
+        let data;
+        try { data = JSON.parse(rawText); } catch { throw new Error(rawText || "Server error"); }
+        if (!resp.ok) throw new Error(data.detail || "Summarization failed.");
 
-        document.getElementById("articleTitle").textContent = data.title ? "Source: " + data.title : (data.filename ? "File: " + data.filename : "");
-        const reduction = data.original_words ? Math.max(0, Math.round((1 - data.summary_words / data.original_words) * 100)) : 0;
+        currentDocId = data.doc_id;
+        const sourceEl = document.getElementById("sourceTitle");
+        if (data.title) {
+          sourceEl.textContent = "Source: " + data.title;
+          sourceEl.style.display = "block";
+        } else if (data.filename) {
+          sourceEl.textContent = "File: " + data.filename + " (" + data.pages + " pages)";
+          sourceEl.style.display = "block";
+        } else {
+          sourceEl.style.display = "none";
+        }
+
+        const reduction = data.original_words
+          ? Math.max(0, Math.round((1 - data.summary_words / data.original_words) * 100))
+          : 0;
+        const pipelineLabel = data.chunks_processed > 1
+          ? `${data.strategy} (${data.chunks_processed} chunks)`
+          : data.strategy;
+
         document.getElementById("statsRow").innerHTML = `
           <div class="badge">Mode: <strong>${data.mode}</strong></div>
+          <div class="badge">Pipeline: <strong>${pipelineLabel}</strong></div>
           <div class="badge">Latency: <strong>${data.latency_seconds}s</strong></div>
           <div class="badge">Words: <strong>${data.original_words} -> ${data.summary_words}</strong> (${reduction}% shorter)</div>
         `;
@@ -203,11 +375,60 @@
       }
     }
 
+    function quickAsk(q) {
+      document.getElementById("questionInput").value = q;
+      askQuestion();
+    }
+
+    async function askQuestion() {
+      const question = document.getElementById("questionInput").value.trim();
+      if (!question || !currentDocId) return;
+
+      const askBtn = document.getElementById("askBtn");
+      const qaResult = document.getElementById("qaResult");
+      const errorBox = document.getElementById("errorBox");
+      errorBox.style.display = "none";
+
+      askBtn.disabled = true;
+      askBtn.textContent = "Searching...";
+
+      try {
+        const resp = await fetch("/ask", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ doc_id: currentDocId, question })
+        });
+        const rawText = await resp.text();
+        let data;
+        try { data = JSON.parse(rawText); } catch { throw new Error(rawText || "Server error"); }
+        if (!resp.ok) throw new Error(data.detail || "Failed to answer question.");
+
+        document.getElementById("qaMeta").innerHTML = `
+          <div class="badge">Retrieval: <strong>${data.retrieval_method}</strong></div>
+          <div class="badge">Indexed Passages: <strong>${data.passages_indexed}</strong></div>
+          <div class="badge">Latency: <strong>${data.latency_seconds}s</strong></div>
+        `;
+        document.getElementById("qaAnswer").textContent = data.answer;
+        document.getElementById("qaSources").innerHTML = data.sources.map(s =>
+          `<div class="excerpt-item"><strong>[Excerpt ${s.excerpt}]</strong> (similarity: ${s.similarity}) — ${s.preview}</div>`
+        ).join("");
+        qaResult.style.display = "block";
+      } catch (err) {
+        errorBox.textContent = err.message;
+        errorBox.style.display = "block";
+      } finally {
+        askBtn.disabled = false;
+        askBtn.textContent = "Ask AI";
+      }
+    }
+
     function copySummary() {
       const text = document.getElementById("summaryOutput").textContent;
       navigator.clipboard.writeText(text);
+      const btn = document.getElementById("copyBtn");
+      btn.textContent = "Copied!";
+      setTimeout(() => { btn.textContent = "Copy Summary"; }, 1500);
     }
   </script>
 </body>
 </html>
-

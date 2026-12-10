@@ -48,7 +48,7 @@ An Applied AI web application and FastAPI service that pairs **async Map-Reduce 
 ## Local Setup
 
 ```bash
-git clone [https://github.com/srujanreddy05/hybrid-text-summarizer.git](https://github.com/srujanreddy05/hybrid-text-summarizer.git)
+git clone https://github.com/srujanreddy05/hybrid-text-summarizer.git
 cd hybrid-text-summarizer
 python -m venv venv
 # Windows: venv\Scripts\activate | macOS/Linux: source venv/bin/activate

@@ -1,6 +1,7 @@
 ﻿import asyncio
 import math
 import os
+import random
 import re
 from collections import Counter
 import httpx
@@ -23,6 +24,7 @@ GEMINI_BATCH_EMBED_URL = (
     "https://generativelanguage.googleapis.com/v1beta/models/"
     "gemini-embedding-001:batchEmbedContents"
 )
+RETRYABLE_STATUS_CODES = {429, 502, 503, 504}
 
 
 def extractive_summarize(text: str, sentence_count: int = 3) -> str:
@@ -49,7 +51,13 @@ def _split_chunks(text: str, chunk_words: int = 2500, overlap: int = 150, max_ch
     return chunks
 
 
-async def _call_gemini(client: httpx.AsyncClient, api_key: str, prompt: str, semaphore: asyncio.Semaphore) -> str:
+async def _call_gemini(
+    client: httpx.AsyncClient,
+    api_key: str,
+    prompt: str,
+    semaphore: asyncio.Semaphore,
+    max_retries: int = 4,
+) -> str:
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -57,25 +65,45 @@ async def _call_gemini(client: httpx.AsyncClient, api_key: str, prompt: str, sem
             "maxOutputTokens": 8192,
         },
     }
-    async with semaphore:
-        resp = await client.post(
-            f"{GEMINI_GENERATE_URL}?key={api_key}",
-            headers={"Content-Type": "application/json"},
-            json=payload,
-        )
-    if resp.status_code >= 400:
-        raise RuntimeError(f"Gemini API error ({resp.status_code}): {resp.text[:200]}")
 
-    data = resp.json()
-    candidates = data.get("candidates", [])
-    if candidates:
-        parts = candidates[0].get("content", {}).get("parts", [])
-        text_parts = [pt["text"] for pt in parts if "text" in pt and not pt.get("thought")]
-        if text_parts:
-            return "".join(text_parts).strip()
-        finish_reason = candidates[0].get("finishReason", "UNKNOWN")
-        raise RuntimeError(f"Gemini returned no text (finishReason: {finish_reason}).")
-    raise RuntimeError("No candidates returned from Gemini API.")
+    last_error = "Gemini API request failed."
+    for attempt in range(max_retries):
+        try:
+            async with semaphore:
+                resp = await client.post(
+                    f"{GEMINI_GENERATE_URL}?key={api_key}",
+                    headers={"Content-Type": "application/json"},
+                    json=payload,
+                )
+        except httpx.RequestError as exc:
+            last_error = f"Network error ({type(exc).__name__}): {exc}"
+            if attempt < max_retries - 1:
+                await asyncio.sleep((1.5 * (2 ** attempt)) + random.uniform(0, 0.5))
+                continue
+            raise RuntimeError(last_error)
+
+        if resp.status_code in RETRYABLE_STATUS_CODES:
+            last_error = f"Gemini API error ({resp.status_code}): {resp.text[:200]}"
+            if attempt < max_retries - 1:
+                await asyncio.sleep((1.5 * (2 ** attempt)) + random.uniform(0, 0.6))
+                continue
+            raise RuntimeError(last_error)
+
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Gemini API error ({resp.status_code}): {resp.text[:200]}")
+
+        data = resp.json()
+        candidates = data.get("candidates", [])
+        if candidates:
+            parts = candidates[0].get("content", {}).get("parts", [])
+            text_parts = [pt["text"] for pt in parts if "text" in pt and not pt.get("thought")]
+            if text_parts:
+                return "".join(text_parts).strip()
+            finish_reason = candidates[0].get("finishReason", "UNKNOWN")
+            raise RuntimeError(f"Gemini returned no text (finishReason: {finish_reason}).")
+        raise RuntimeError("No candidates returned from Gemini API.")
+
+    raise RuntimeError(last_error)
 
 
 async def abstractive_summarize(text: str, max_length: int = 130, min_length: int = 30) -> dict:
@@ -84,7 +112,7 @@ async def abstractive_summarize(text: str, max_length: int = 130, min_length: in
         raise RuntimeError("GEMINI_API_KEY environment variable is not set on the server.")
 
     chunks = _split_chunks(text, chunk_words=2500, overlap=150, max_chunks=12)
-    semaphore = asyncio.Semaphore(4)
+    semaphore = asyncio.Semaphore(2)
 
     async with httpx.AsyncClient(timeout=60.0) as client:
         if len(chunks) == 1:

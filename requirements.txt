@@ -7,3 +7,4 @@ nltk
 rouge-score
 requests
 beautifulsoup4
+httpx

@@ -1,4 +1,5 @@
-﻿import time
+﻿import asyncio
+import time
 import fitz
 import requests
 from bs4 import BeautifulSoup
@@ -70,21 +71,25 @@ def serve_ui():
 
 
 @app.post("/summarize/text")
-def summarize_text(req: TextRequest):
+async def summarize_text(req: TextRequest):
     if not req.text.strip():
         raise HTTPException(status_code=400, detail="Input text cannot be empty.")
 
     start = time.perf_counter()
     if req.mode == "extractive":
-        summary = extractive_summarize(req.text, sentence_count=req.sentences)
+        summary = await asyncio.to_thread(extractive_summarize, req.text, req.sentences)
+        strategy, chunks = "textrank", 1
     elif req.mode == "abstractive":
-        summary = abstractive_summarize(req.text, max_length=req.max_length)
+        res = await abstractive_summarize(req.text, max_length=req.max_length)
+        summary, strategy, chunks = res["summary"], res["strategy"], res["chunks_processed"]
     else:
         raise HTTPException(status_code=400, detail="Mode must be 'extractive' or 'abstractive'.")
     latency = round(time.perf_counter() - start, 3)
 
     return {
         "mode": req.mode,
+        "strategy": strategy,
+        "chunks_processed": chunks,
         "latency_seconds": latency,
         "original_words": len(req.text.split()),
         "summary_words": len(summary.split()),
@@ -93,14 +98,16 @@ def summarize_text(req: TextRequest):
 
 
 @app.post("/summarize/url")
-def summarize_url(req: UrlRequest):
-    title, article_text = extract_article_from_url(req.url)
+async def summarize_url(req: UrlRequest):
+    title, article_text = await asyncio.to_thread(extract_article_from_url, req.url)
 
     start = time.perf_counter()
     if req.mode == "extractive":
-        summary = extractive_summarize(article_text, sentence_count=req.sentences)
+        summary = await asyncio.to_thread(extractive_summarize, article_text, req.sentences)
+        strategy, chunks = "textrank", 1
     elif req.mode == "abstractive":
-        summary = abstractive_summarize(article_text, max_length=req.max_length)
+        res = await abstractive_summarize(article_text, max_length=req.max_length)
+        summary, strategy, chunks = res["summary"], res["strategy"], res["chunks_processed"]
     else:
         raise HTTPException(status_code=400, detail="Mode must be 'extractive' or 'abstractive'.")
     latency = round(time.perf_counter() - start, 3)
@@ -109,6 +116,8 @@ def summarize_url(req: UrlRequest):
         "title": title,
         "url": req.url,
         "mode": req.mode,
+        "strategy": strategy,
+        "chunks_processed": chunks,
         "latency_seconds": latency,
         "original_words": len(article_text.split()),
         "summary_words": len(summary.split()),
@@ -134,17 +143,20 @@ async def summarize_pdf(
         raise HTTPException(status_code=400, detail="Could not extract text from PDF.")
 
     start = time.perf_counter()
-    summary = (
-        extractive_summarize(full_text, sentence_count=sentences)
-        if mode == "extractive"
-        else abstractive_summarize(full_text, max_length=max_length)
-    )
+    if mode == "extractive":
+        summary = await asyncio.to_thread(extractive_summarize, full_text, sentences)
+        strategy, chunks = "textrank", 1
+    else:
+        res = await abstractive_summarize(full_text, max_length=max_length)
+        summary, strategy, chunks = res["summary"], res["strategy"], res["chunks_processed"]
     latency = round(time.perf_counter() - start, 3)
 
     return {
         "filename": file.filename,
         "pages": len(doc),
         "mode": mode,
+        "strategy": strategy,
+        "chunks_processed": chunks,
         "latency_seconds": latency,
         "original_words": len(full_text.split()),
         "summary_words": len(summary.split()),

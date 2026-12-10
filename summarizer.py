@@ -1,9 +1,11 @@
 ﻿import asyncio
+import base64
 import math
 import os
 import random
 import re
 from collections import Counter
+import fitz
 import httpx
 import nltk
 from sumy.parsers.plaintext import PlaintextParser
@@ -104,6 +106,87 @@ async def _call_gemini(
         raise RuntimeError("No candidates returned from Gemini API.")
 
     raise RuntimeError(last_error)
+
+
+async def ocr_pdf_with_gemini(pdf_bytes: bytes, max_pages: int = 20) -> str:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY environment variable is not set on the server.")
+
+    def _render_pages() -> list[str]:
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        encoded = []
+        for idx in range(min(len(doc), max_pages)):
+            pix = doc[idx].get_pixmap(dpi=115)
+            encoded.append(base64.b64encode(pix.tobytes("jpeg")).decode("ascii"))
+        return encoded
+
+    b64_pages = await asyncio.to_thread(_render_pages)
+    if not b64_pages:
+        return ""
+
+    semaphore = asyncio.Semaphore(2)
+    batch_size = 10
+    batches = [b64_pages[i : i + batch_size] for i in range(0, len(b64_pages), batch_size)]
+
+    async def _transcribe_batch(client: httpx.AsyncClient, images: list[str]) -> str:
+        parts: list[dict] = [
+            {
+                "text": (
+                    "Transcribe all readable text, headings, bullet points, algorithms, and notes "
+                    "from these scanned PDF pages accurately in reading order. Return only the extracted text."
+                )
+            }
+        ]
+        for img_b64 in images:
+            parts.append({"inlineData": {"mimeType": "image/jpeg", "data": img_b64}})
+
+        payload = {
+            "contents": [{"parts": parts}],
+            "generationConfig": {
+                "temperature": 0.1,
+                "maxOutputTokens": 8192,
+            },
+        }
+        last_error = "Vision OCR failed."
+        for attempt in range(4):
+            try:
+                async with semaphore:
+                    resp = await client.post(
+                        f"{GEMINI_GENERATE_URL}?key={api_key}",
+                        headers={"Content-Type": "application/json"},
+                        json=payload,
+                    )
+            except httpx.RequestError as exc:
+                last_error = f"OCR network error ({type(exc).__name__}): {exc}"
+                if attempt < 3:
+                    await asyncio.sleep((1.5 * (2 ** attempt)) + random.uniform(0, 0.5))
+                    continue
+                raise RuntimeError(last_error)
+
+            if resp.status_code in RETRYABLE_STATUS_CODES:
+                last_error = f"Gemini OCR error ({resp.status_code}): {resp.text[:200]}"
+                if attempt < 3:
+                    await asyncio.sleep((1.5 * (2 ** attempt)) + random.uniform(0, 0.6))
+                    continue
+                raise RuntimeError(last_error)
+
+            if resp.status_code >= 400:
+                raise RuntimeError(f"Gemini OCR error ({resp.status_code}): {resp.text[:200]}")
+
+            data = resp.json()
+            candidates = data.get("candidates", [])
+            if candidates:
+                resp_parts = candidates[0].get("content", {}).get("parts", [])
+                text_parts = [pt["text"] for pt in resp_parts if "text" in pt and not pt.get("thought")]
+                if text_parts:
+                    return "".join(text_parts).strip()
+            return ""
+        raise RuntimeError(last_error)
+
+    async with httpx.AsyncClient(timeout=75.0) as client:
+        results = await asyncio.gather(*[_transcribe_batch(client, batch) for batch in batches])
+    return "\n\n".join(r for r in results if r.strip())
 
 
 async def abstractive_summarize(text: str, max_length: int = 130, min_length: int = 30) -> dict:

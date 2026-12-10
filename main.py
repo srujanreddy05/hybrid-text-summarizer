@@ -9,7 +9,13 @@ from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from summarizer import extractive_summarize, abstractive_summarize, build_rag_index, answer_question
+from summarizer import (
+    extractive_summarize,
+    abstractive_summarize,
+    ocr_pdf_with_gemini,
+    build_rag_index,
+    answer_question,
+)
 
 app = FastAPI(title="Hybrid AI Text Summarizer & Document RAG")
 app.mount("/static", StaticFiles(directory="static"), name="static")
@@ -171,9 +177,17 @@ async def summarize_pdf(
     pdf_bytes = await file.read()
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     full_text = "\n".join(page.get_text() for page in doc)
+    ocr_used = False
 
     if not full_text.strip():
-        raise HTTPException(status_code=400, detail="Could not extract text from PDF.")
+        full_text = await ocr_pdf_with_gemini(pdf_bytes, max_pages=20)
+        ocr_used = True
+
+    if not full_text.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Could not extract text from PDF (even after Vision OCR)."
+        )
 
     start = time.perf_counter()
     rag_task = asyncio.create_task(_store_rag_document(full_text))
@@ -184,6 +198,9 @@ async def summarize_pdf(
     else:
         res = await abstractive_summarize(full_text, max_length=max_length)
         summary, strategy, chunks = res["summary"], res["strategy"], res["chunks_processed"]
+
+    if ocr_used:
+        strategy = f"{strategy} + vision-ocr"
 
     doc_id = await rag_task
     latency = round(time.perf_counter() - start, 3)

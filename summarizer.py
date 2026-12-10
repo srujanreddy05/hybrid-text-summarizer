@@ -53,7 +53,7 @@ async def _call_gemini(client: httpx.AsyncClient, api_key: str, prompt: str, sem
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
-            "temperature": 0.3,
+            "temperature": 0.25,
             "maxOutputTokens": 8192,
         },
     }
@@ -73,7 +73,9 @@ async def _call_gemini(client: httpx.AsyncClient, api_key: str, prompt: str, sem
         text_parts = [pt["text"] for pt in parts if "text" in pt and not pt.get("thought")]
         if text_parts:
             return "".join(text_parts).strip()
-    raise RuntimeError("No response returned from Gemini API.")
+        finish_reason = candidates[0].get("finishReason", "UNKNOWN")
+        raise RuntimeError(f"Gemini returned no text (finishReason: {finish_reason}).")
+    raise RuntimeError("No candidates returned from Gemini API.")
 
 
 async def abstractive_summarize(text: str, max_length: int = 130, min_length: int = 30) -> dict:
@@ -84,7 +86,7 @@ async def abstractive_summarize(text: str, max_length: int = 130, min_length: in
     chunks = _split_chunks(text, chunk_words=2500, overlap=150, max_chunks=12)
     semaphore = asyncio.Semaphore(4)
 
-    async with httpx.AsyncClient(timeout=45.0) as client:
+    async with httpx.AsyncClient(timeout=60.0) as client:
         if len(chunks) == 1:
             prompt = (
                 f"Write a clear, factual abstractive summary of the following text in approximately "
@@ -209,8 +211,11 @@ async def answer_question(rag_index: dict, question: str) -> dict:
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY environment variable is not set on the server.")
 
-    passages = rag_index["passages"]
-    method = rag_index["method"]
+    passages = rag_index.get("passages", [])
+    if not passages:
+        raise RuntimeError("No indexed passages available for this document.")
+
+    method = rag_index.get("method", "tfidf-cosine")
     top_ranked: list[tuple[int, float]] = []
 
     if method == "gemini-embedding-001" and rag_index.get("vectors"):
@@ -254,15 +259,14 @@ async def answer_question(rag_index: dict, question: str) -> dict:
         )
 
     qa_prompt = (
-        "You are a precise document question-answering assistant. Answer the user's question "
-        "using ONLY the provided document excerpts below. If the excerpts do not contain the answer, "
-        "state that clearly without guessing. Cite excerpt numbers like [Excerpt 1] when supporting facts.\n\n"
+        "Answer the user's question concisely in 3-5 sentences using ONLY the document excerpts below. "
+        "Cite excerpt numbers like [Excerpt 1] when supporting facts.\n\n"
         f"Document Excerpts:\n{chr(10).join(context_blocks)}\n\n"
         f"Question: {question}\n\nAnswer:"
     )
 
     semaphore = asyncio.Semaphore(1)
-    async with httpx.AsyncClient(timeout=35.0) as client:
+    async with httpx.AsyncClient(timeout=60.0) as client:
         answer = await _call_gemini(client, api_key, qa_prompt, semaphore)
 
     return {

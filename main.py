@@ -18,8 +18,8 @@ RAG_STORE: OrderedDict[str, dict] = OrderedDict()
 MAX_RAG_SESSIONS = 10
 
 
-async def _store_rag_document(text: str) -> str:
-    doc_id = uuid.uuid4().hex[:12]
+async def _store_rag_document(text: str, doc_id: str | None = None) -> str:
+    doc_id = doc_id or uuid.uuid4().hex[:12]
     rag_index = await build_rag_index(text)
     RAG_STORE[doc_id] = rag_index
     while len(RAG_STORE) > MAX_RAG_SESSIONS:
@@ -29,7 +29,8 @@ async def _store_rag_document(text: str) -> str:
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    return JSONResponse(status_code=500, content={"detail": str(exc)})
+    message = str(exc).strip() or f"{type(exc).__name__} occurred while processing the request."
+    return JSONResponse(status_code=500, content={"detail": message})
 
 
 class TextRequest(BaseModel):
@@ -49,6 +50,7 @@ class UrlRequest(BaseModel):
 class AskRequest(BaseModel):
     doc_id: str
     question: str
+    fallback_text: str | None = None
 
 
 def extract_article_from_url(url: str) -> tuple[str, str]:
@@ -111,6 +113,7 @@ async def summarize_text(req: TextRequest):
 
     return {
         "doc_id": doc_id,
+        "source_text": req.text[:60000],
         "mode": req.mode,
         "strategy": strategy,
         "chunks_processed": chunks,
@@ -142,6 +145,7 @@ async def summarize_url(req: UrlRequest):
 
     return {
         "doc_id": doc_id,
+        "source_text": article_text[:60000],
         "title": title,
         "url": req.url,
         "mode": req.mode,
@@ -186,6 +190,7 @@ async def summarize_pdf(
 
     return {
         "doc_id": doc_id,
+        "source_text": full_text[:60000],
         "filename": file.filename,
         "pages": len(doc),
         "mode": mode,
@@ -205,10 +210,14 @@ async def ask_document(req: AskRequest):
 
     rag_index = RAG_STORE.get(req.doc_id)
     if not rag_index:
-        raise HTTPException(
-            status_code=404,
-            detail="Document session expired or not found. Please summarize the document again."
-        )
+        if req.fallback_text and req.fallback_text.strip():
+            await _store_rag_document(req.fallback_text, doc_id=req.doc_id)
+            rag_index = RAG_STORE.get(req.doc_id)
+        else:
+            raise HTTPException(
+                status_code=404,
+                detail="Document session expired or not found. Please summarize the document again."
+            )
 
     start = time.perf_counter()
     result = await answer_question(rag_index, req.question.strip())

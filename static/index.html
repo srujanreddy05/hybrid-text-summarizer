@@ -271,7 +271,7 @@
 
   <script>
     let currentTab = "text";
-    let currentDocId = null;
+    let currentDocId = null; let currentSourceText = "";
 
     function switchTab(tab, el) {
       currentTab = tab;
@@ -339,7 +339,7 @@
         try { data = JSON.parse(rawText); } catch { throw new Error(rawText || "Server error"); }
         if (!resp.ok) throw new Error(data.detail || "Summarization failed.");
 
-        currentDocId = data.doc_id;
+        currentDocId = data.doc_id; currentSourceText = data.source_text || "";
         const sourceEl = document.getElementById("sourceTitle");
         if (data.title) {
           sourceEl.textContent = "Source: " + data.title;
@@ -396,7 +396,7 @@
         const resp = await fetch("/ask", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ doc_id: currentDocId, question })
+          body: JSON.stringify({ doc_id: currentDocId, question, fallback_text: currentSourceText })
         });
         const rawText = await resp.text();
         let data;
